@@ -18,7 +18,13 @@ import operator
 import json
 import uuid
 import sqlite3
+import sys
 from typing import TypedDict, Annotated, Literal, Any
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -723,6 +729,33 @@ def blocked_response_node(state: SupportState) -> dict:
 # SECTION 4: CLASSIFIER NODE
 # ══════════════════════════════════════════════════════════════════
 
+def _extract_text(content) -> str:
+    """
+    Extract plain text from Gemini/LangChain content.
+
+    Gemini 2.5 Flash may return content as a string or as a list of
+    typed blocks, including `{"type": "text", "text": "...", "extras": ...}`.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, (list, tuple)):
+        parts = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict):
+                block_type = block.get("type")
+                if block_type in (None, "text"):
+                    text = block.get("text")
+                    if isinstance(text, str):
+                        parts.append(text)
+        return " ".join(parts).strip()
+    if isinstance(content, dict):
+        text = content.get("text")
+        return text.strip() if isinstance(text, str) else str(content)
+    return str(content)
+
+
 def classify_node(state: SupportState) -> dict:
     system_prompt = (
         "You are a support ticket classifier for an enterprise SaaS company.\n"
@@ -746,7 +779,7 @@ def classify_node(state: SupportState) -> dict:
     ])
 
     # Layer 1 — normalize
-    raw = response.content.strip().lower().rstrip(".,!?")
+    raw = _extract_text(response.content).lower().rstrip(".,!?").strip()
 
     # Layer 2 — validate
     VALID = {"technical", "billing", "fraud", "general"}
@@ -1068,18 +1101,7 @@ def respond_node(state: SupportState) -> dict:
     final = ''
     for msg in reversed(messages):
         if isinstance(msg, AIMessage) and msg.content:
-            content = msg.content
-            # Gemini may return a list of content blocks; extract text
-            if isinstance(content, list):
-                parts = []
-                for block in content:
-                    if isinstance(block, dict) and 'text' in block:
-                        parts.append(block['text'])
-                    elif isinstance(block, str):
-                        parts.append(block)
-                final = ' '.join(parts).strip()
-            else:
-                final = str(content)
+            final = _extract_text(msg.content)
             if final:
                 break
     print(f"[Respond] {len(final)} chars")
@@ -1088,21 +1110,6 @@ def respond_node(state: SupportState) -> dict:
 
 tool_node = ToolNode(tools=TOOLS)
 print(f"[Tools] ToolNode ready — {len(TOOLS)} tools registered")
-
-
-def _extract_text(content) -> str:
-    """Extracts plain text from an AIMessage content (string or list of blocks)."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for block in content:
-            if isinstance(block, dict) and 'text' in block:
-                parts.append(block['text'])
-            elif isinstance(block, str):
-                parts.append(block)
-        return ' '.join(parts).strip()
-    return str(content)
 
 
 # ── Summarization Node (Session 5) ────────────────────────────────────────────
